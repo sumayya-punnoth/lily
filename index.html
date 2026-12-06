@@ -4,13 +4,65 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lily Point-Lines</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Special+Elite&display=swap" rel="stylesheet">
 <style>
-  html,body{margin:0;height:100%;background:#000;overflow:hidden}
-  canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;
+    font-family:'Special Elite','Courier New',Courier,monospace;color:#f3dde4}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;opacity:0;transition:opacity 2.8s ease .5s}
+  canvas.on{opacity:1}
+
+  /* typewriter caret: a text glyph with negative margin, so it never changes line wrapping */
+  .caret{margin-right:-.6em;animation:blink 1s steps(1) infinite}
+  .rest{visibility:hidden}
+  @keyframes blink{50%{opacity:0}}
+
+  /* opening screen */
+  #intro{position:fixed;inset:0;z-index:10;background:#000;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:2.4rem;padding:0 1.5rem;text-align:center;
+    transition:opacity 1.3s ease}
+  #intro.gone{opacity:0;pointer-events:none}
+  #introLine{font-size:clamp(20px,3.6vw,34px);line-height:1.5;min-height:1.5em;max-width:22em}
+  #openBtn{font:inherit;font-size:clamp(15px,2vw,18px);color:#f3dde4;background:transparent;
+    border:1px solid rgba(243,221,228,.5);padding:.7em 2em;cursor:pointer;letter-spacing:.08em;
+    opacity:0;pointer-events:none;transition:opacity 1s ease,background .25s,border-color .25s}
+  #openBtn.show{opacity:1;pointer-events:auto}
+  #openBtn:hover,#openBtn:focus-visible{background:rgba(243,221,228,.12);border-color:#f3dde4;outline:none}
+
+  /* text above the bouquet */
+  #topText{position:fixed;z-index:5;left:50%;top:max(3.5vh,18px);transform:translateX(-50%);
+    width:min(34em,88vw);text-align:center;font-size:clamp(14px,2vw,21px);line-height:1.55;
+    pointer-events:none;text-shadow:0 0 12px #000,0 0 3px #000}
+
+  /* message box near a tapped flower */
+  #bubble{position:fixed;z-index:6;width:min(270px,76vw);box-sizing:border-box;padding:14px 16px;
+    font-size:clamp(13px,1.7vw,16px);line-height:1.55;color:#fbe9ef;
+    background:rgba(18,6,12,.78);border:1px solid rgba(255,190,210,.35);border-radius:6px;
+    -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+    opacity:0;transform:translateY(6px) scale(.97);pointer-events:none;
+    transition:opacity .35s ease,transform .35s ease}
+  #bubble.show{opacity:1;transform:none}
+
+  /* faint hint */
+  #hint{position:fixed;z-index:5;left:0;right:0;bottom:max(3vh,16px);text-align:center;
+    font-size:clamp(12px,1.6vw,15px);color:rgba(243,221,228,.65);letter-spacing:.06em;
+    opacity:0;pointer-events:none;transition:opacity 1.2s ease;text-shadow:0 0 8px #000}
+  #hint.show{opacity:1}
+
+  @media (prefers-reduced-motion:reduce){ .caret{animation:none} }
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
+
+<div id="topText"></div>
+<div id="bubble" role="status" aria-live="polite"></div>
+<div id="hint">touch the flowers</div>
+<div id="intro">
+  <div id="introLine"></div>
+  <button id="openBtn" type="button">open</button>
+</div>
 <script>
 
 const TAU = Math.PI * 2;
@@ -28,6 +80,7 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const LIGHT = norm([-0.35, 0.55, 0.78]);
 
 const PTS = [], HAIR = [], CONN = [];
+const LILIES = [];                    // the three open lilies, used for tap detection
 const surfSamples = [];               
 function put(arr, p, c, v, seed, flag) { arr.push(p[0], p[1], p[2], c[0], c[1], c[2], v[0], v[1], v[2], seed, flag); }
 
@@ -223,6 +276,7 @@ function buildScene() {
     { c: [0.52, 0.18, 0.28], a: [0.30, 0.02, 0.95], L: 1.2 },
     { c: [-0.60, -0.85, 0.12], a: [-0.42, -0.5, 0.75], L: 1.18 },
   ];
+  LILIES.push(...F);
   const wilt = { c: [0.78, -0.8, -0.1], a: [0.22, -0.95, 0.2], L: 0.95 };
   const bud = { c: [0.34, 1.2, -0.3], a: [0.25, 0.95, 0.15], L: 0.72 };
   for (const f of [...F, wilt, bud]) {
@@ -257,7 +311,7 @@ buildScene();
 
 const VS = `
 attribute vec3 aPos, aCol, aVec; attribute vec2 aSF;
-uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair;
+uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair, uOff;
 varying vec4 vC;
 vec3 flow(vec3 p, float t){
   return vec3(
@@ -276,7 +330,7 @@ void main(){
   p += tip * hv;
   vec3 q = uR * p;
   float w = 6.0 - q.z;
-  gl_Position = vec4(q.x*uF/uAsp, (q.y + 0.22)*uF, (-q.z*0.15 - uBias)*w, w);
+  gl_Position = vec4(q.x*uF/uAsp, (q.y + uOff)*uF, (-q.z*0.15 - uBias)*w, w);
   gl_PointSize = uPs * 6.0 / w;
   vC = vec4(aCol, uAlpha * (1.0 - 0.45*tip));
 }`;
@@ -286,7 +340,7 @@ const prog = gl.createProgram();
 gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
 gl.linkProgram(prog); gl.useProgram(prog);
 const loc = {}; for (const n of ['aPos', 'aCol', 'aVec', 'aSF']) loc[n] = gl.getAttribLocation(prog, n);
-const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair']) U[n] = gl.getUniformLocation(prog, n);
+const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair', 'uOff']) U[n] = gl.getUniformLocation(prog, n);
 
 function buf(arr) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW); return { b, n: arr.length / 11 }; }
 const B = { pts: buf(PTS), hair: buf(HAIR), conn: buf(CONN) };
@@ -308,6 +362,7 @@ addEventListener('resize', resize); resize();
 
 const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
 addEventListener('pointermove', e => { mouse.tx = e.clientX / W * 2 - 1; mouse.ty = e.clientY / H * 2 - 1; });
+const view = { R: [1,0,0,0,1,0,0,0,1], uF: 1, off: 0, asp: 1 };
 let paused = false, t = 0, last = performance.now();
 addEventListener('keydown', e => { if (e.key === ' ') { paused = !paused; e.preventDefault(); } });
 
@@ -324,7 +379,10 @@ function frameLoop(now) {
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
   gl.uniformMatrix3fv(U.uR, false, R);
   gl.uniform1f(U.uT, t); gl.uniform1f(U.uAsp, asp);
-  gl.uniform1f(U.uF, Math.min(6 / 2.0, 6 * asp / 1.8));
+  // slightly smaller + lower than the original so the text above has room
+  const uF = Math.min(6 / 2.0, 6 * asp / 1.8) * (asp > 1 ? 0.88 : 0.95), uOff = asp > 1 ? -0.3 : 0.02;
+  view.R = R; view.uF = uF; view.off = uOff; view.asp = asp;
+  gl.uniform1f(U.uF, uF); gl.uniform1f(U.uOff, uOff);
   gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height, cv.width * 1.2) / 900 * 2.5));
   gl.uniform1f(U.uHair, 1.0 + 0.45 * Math.sin(t * 0.55));
 
@@ -340,6 +398,114 @@ function frameLoop(now) {
   requestAnimationFrame(frameLoop);
 }
 requestAnimationFrame(frameLoop);
+
+/* =====================================================================
+   OVERLAY: opening screen, text above the bouquet, tap-a-flower messages
+   Edit the wording here. (Dummy text for now.)
+   ===================================================================== */
+const INTRO_LINE = 'I made you something.';
+const TOP_TEXT   = 'Some things are easier to say with flowers. Take your time.';
+const MESSAGES   = [      // one per open lily: top-left, middle-right, bottom-left
+  'Dummy message one. Replace this with something that sounds like you.',
+  'Dummy message two. A memory, a thank-you, an inside joke.',
+  'Dummy message three. The last one is the one they will remember.',
+];
+const HINT_DELAY = 2500;  // ms after the top text finishes before the hint appears
+
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+// typewriter: types into el, keeps the full text laid out invisibly so nothing reflows
+function makeTyper(el) {
+  let token = 0;
+  return (text, speed = 48) => new Promise(done => {
+    const my = ++token;
+    el.textContent = '';
+    const a = document.createElement('span'), c = document.createElement('span'), b = document.createElement('span');
+    c.className = 'caret'; c.textContent = '\u258C'; b.className = 'rest'; b.textContent = text;
+    el.append(a, c, b);
+    let i = 0;
+    (function step() {
+      if (my !== token) return done();
+      if (i >= text.length) { c.remove(); return done(); }
+      i++; a.textContent = text.slice(0, i); b.textContent = text.slice(i);
+      const ch = text[i - 1];
+      setTimeout(step, speed * (0.6 + Math.random() * 0.8) + (/[.!?]/.test(ch) ? 320 : /[,;:]/.test(ch) ? 160 : 0));
+    })();
+  });
+}
+const typeIntro = makeTyper($('introLine')), typeTop = makeTyper($('topText')), typeMsg = makeTyper($('bubble'));
+
+let opened = false, tapped = false, current = -1;
+
+function startIntro() {
+  typeIntro(INTRO_LINE, 70).then(() => wait(700)).then(() => $('openBtn').classList.add('show'));
+}
+(document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => setTimeout(startIntro, 400));
+
+$('openBtn').addEventListener('click', async () => {
+  $('openBtn').disabled = true;
+  $('intro').classList.add('gone');
+  cv.classList.add('on');
+  await wait(3200);                       // let the flowers have a moment on their own
+  opened = true;
+  await typeTop(TOP_TEXT);
+  await wait(HINT_DELAY);
+  if (!tapped) $('hint').classList.add('show');
+});
+
+// project a world point to screen pixels, matching the vertex shader
+function project(p) {
+  const R = view.R;
+  const x = R[0]*p[0] + R[3]*p[1] + R[6]*p[2], y = R[1]*p[0] + R[4]*p[1] + R[7]*p[2], z = R[2]*p[0] + R[5]*p[1] + R[8]*p[2];
+  const w = 6 - z, nx = x * view.uF / view.asp / w, ny = (y + view.off) * view.uF / w;
+  return { x: (nx * 0.5 + 0.5) * W, y: (1 - (ny * 0.5 + 0.5)) * H, px: view.uF / w * H / 2 };
+}
+function lilyAt(mx, my) {
+  let best = -1, bestD = 1, info = null;
+  LILIES.forEach((f, i) => {
+    const ax = norm(f.a), c = project([f.c[0] + ax[0]*f.L*0.55, f.c[1] + ax[1]*f.L*0.55, f.c[2] + ax[2]*f.L*0.55]);
+    const r = f.L * 0.7 * c.px, d = Math.hypot(mx - c.x, my - c.y) / r;
+    if (d < bestD) { bestD = d; best = i; info = { x: c.x, y: c.y, r }; }
+  });
+  return best < 0 ? null : { i: best, ...info };
+}
+
+function placeBubble(h) {
+  const b = $('bubble'), bw = b.offsetWidth, bh = b.offsetHeight, m = 12;
+  let left, top = h.y - bh / 2;
+  const side = h.x > W / 2 ? h.x - h.r - bw - 14 : h.x + h.r + 14;     // outer side of the flower
+  if (side >= m && side + bw <= W - m) left = side;
+  else { left = h.x - bw / 2; top = h.y + h.r * 0.8 + 10; if (top + bh > H - m) top = h.y - h.r * 0.8 - bh - 10; }
+  b.style.left = Math.max(m, Math.min(W - bw - m, left)) + 'px';
+  b.style.top = Math.max(60, Math.min(H - bh - m, top)) + 'px';
+}
+function showMessage(h) {
+  const b = $('bubble');
+  tapped = true; $('hint').classList.remove('show');
+  b.classList.remove('show');
+  current = h.i;
+  b.textContent = MESSAGES[h.i];           // full text first, to measure and position
+  placeBubble(h);
+  requestAnimationFrame(() => { b.classList.add('show'); typeMsg(MESSAGES[h.i], 38); });
+}
+function hideMessage() { current = -1; $('bubble').classList.remove('show'); }
+
+let down = null;
+addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+addEventListener('pointerup', e => {
+  if (!opened || !down) return;
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t; down = null;
+  if (moved > 8 || dt > 600) return;                                   // a drag, not a tap
+  const h = lilyAt(e.clientX, e.clientY);
+  if (!h) return hideMessage();
+  if (h.i === current) return hideMessage();
+  showMessage(h);
+});
+addEventListener('pointermove', e => {
+  if (opened && e.pointerType === 'mouse') document.body.style.cursor = lilyAt(e.clientX, e.clientY) ? 'pointer' : '';
+});
+addEventListener('resize', hideMessage);
 </script>
 </body>
 </html>
